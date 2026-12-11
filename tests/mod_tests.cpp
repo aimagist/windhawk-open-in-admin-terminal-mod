@@ -515,14 +515,48 @@ static bool TestExplorerContextMatchingUsesTabSpecificWindows() {
 }
 
 static bool TestMenuInjectionRequiresReturnCommand() {
-    return Check(ShouldInjectForMenuFlags(TPM_RETURNCMD),
+    HMENU menu = CreatePopupMenu();
+    bool passed = Check(ShouldInjectForMenu(menu, TPM_RETURNCMD, {-1, -1}),
                  "return-command menus should allow injection") &&
-           Check(ShouldInjectForMenuFlags(TPM_RETURNCMD | TPM_RIGHTBUTTON),
+           Check(ShouldInjectForMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, {-1, -1}),
                  "other flags should preserve return-command injection") &&
-           Check(!ShouldInjectForMenuFlags(0),
+           Check(!ShouldInjectForMenu(menu, 0, {-1, -1}),
                  "menus without TPM_RETURNCMD should fail closed") &&
-           Check(!ShouldInjectForMenuFlags(TPM_RIGHTBUTTON),
-                 "unrelated flags should not enable injection");
+           Check(!ShouldInjectForMenu(menu, TPM_RIGHTBUTTON, {-1, -1}),
+                 "unrelated flags should not enable injection") &&
+           Check(!ShouldInjectForMenu(nullptr, TPM_RETURNCMD, {-1, -1}),
+                 "invalid menu handles should fail closed");
+    DestroyMenu(menu);
+    return passed;
+}
+
+static bool TestColumnHeaderMenuIsExcluded() {
+    HMENU menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING, 28745, L"Size column to fit");
+    AppendMenuW(menu, MF_STRING | MF_CHECKED, 29952, L"Name");
+    AppendMenuW(menu, MF_STRING | MF_CHECKED, 29953, L"Date modified");
+    bool passed = Check(!ShouldInjectForMenu(
+                            menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+                            {-1, -1}),
+                        "column menus with checked items and no default should be excluded");
+    DestroyMenu(menu);
+    return passed;
+}
+
+static bool TestFolderContextMenusRemainEligible() {
+    HMENU menu = CreatePopupMenu();
+    HMENU viewMenu = CreatePopupMenu();
+    AppendMenuW(viewMenu, MF_STRING | MF_CHECKED, 1, L"Details");
+    AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(viewMenu), L"View");
+    AppendMenuW(menu, MF_STRING, 2, L"Refresh");
+    bool passed = Check(ShouldInjectForMenu(menu, TPM_RETURNCMD, {-1, -1}),
+                        "background menus should allow checkmarks inside submenus");
+    AppendMenuW(menu, MF_STRING | MF_CHECKED, 3, L"Extension option");
+    SetMenuDefaultItem(menu, 2, FALSE);
+    passed &= Check(ShouldInjectForMenu(menu, TPM_RETURNCMD, {-1, -1}),
+                    "a default action should preserve item menus with checked extension options");
+    DestroyMenu(menu);
+    return passed;
 }
 
 static bool TestDesktopFolderFallbackRules() {
@@ -609,10 +643,16 @@ int main() {
     if (!TestMenuInjectionRequiresReturnCommand()) {
         return 1;
     }
+    if (!TestColumnHeaderMenuIsExcluded()) {
+        return 1;
+    }
+    if (!TestFolderContextMenusRemainEligible()) {
+        return 1;
+    }
     if (!TestDesktopFolderFallbackRules()) {
         return 1;
     }
 
-    std::cout << "PASS: 25 tests\n";
+    std::cout << "PASS: 27 tests\n";
     return 0;
 }
