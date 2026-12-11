@@ -54,9 +54,64 @@ static bool TestInitializationLogIsVersionNeutral() {
     bool passed = Check(!g_logFormats.empty(), "Wh_ModInit should log initialization") &&
                   Check(g_logFormats.front() == L"Init",
                         "initialization log should be version-neutral") &&
-                  Check(g_hookTargets.size() == 1,
-                        "initialization should hook only TrackPopupMenuEx");
+                  Check(g_hookTargets.size() == 2 &&
+                            g_hookTargets[0] == reinterpret_cast<void*>(TrackPopupMenuEx) &&
+                            g_hookTargets[1] == reinterpret_cast<void*>(TrackPopupMenu),
+                        "initialization should hook both Explorer popup menu APIs");
     Wh_ModUninit();
+    return passed;
+}
+
+static int g_popupCalls;
+static bool g_popupArgumentsValid;
+static TPMPARAMS g_popupParams{sizeof(TPMPARAMS)};
+static RECT g_popupRect{1, 2, 3, 4};
+
+static BOOL WINAPI TestTrackPopupMenuEx(HMENU menu, UINT flags, int x, int y,
+                                      HWND hwnd, LPTPMPARAMS params) {
+    ++g_popupCalls;
+    g_popupArgumentsValid &= menu == g_trackedMenu &&
+                             flags == (TPM_RETURNCMD | TPM_RIGHTBUTTON) &&
+                             x == -1 && y == -1 && hwnd == nullptr &&
+                             params == &g_popupParams;
+    return 37;
+}
+
+static BOOL WINAPI TestTrackPopupMenu(HMENU menu, UINT flags, int x, int y,
+                                    int reserved, HWND hwnd, const RECT* rect) {
+    ++g_popupCalls;
+    g_popupArgumentsValid &= menu == g_trackedMenu && reserved == 0 &&
+                             rect == &g_popupRect;
+    // Emulate Windows forwarding the legacy API through the extended API.
+    return TrackPopupMenuEx_Hook(menu, flags, x, y, hwnd, &g_popupParams);
+}
+
+static bool TestPopupMenuApiForwarding() {
+    HMENU menu = CreatePopupMenu();
+    if (!Check(menu != nullptr, "a popup menu should be created")) {
+        return false;
+    }
+    auto savedPopup = TrackPopupMenu_Orig;
+    auto savedPopupEx = TrackPopupMenuEx_Orig;
+    TrackPopupMenu_Orig = TestTrackPopupMenu;
+    TrackPopupMenuEx_Orig = TestTrackPopupMenuEx;
+    g_popupCalls = 0;
+    g_popupArgumentsValid = true;
+
+    BOOL legacyResult = TrackPopupMenu_Hook(
+        menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, -1, -1, 0, nullptr, &g_popupRect);
+    bool passed = Check(legacyResult == 37 && g_popupCalls == 2 &&
+                            g_popupArgumentsValid && g_trackedMenu == nullptr,
+                        "forwarded popup APIs should preserve arguments, command, and tracking state");
+    BOOL extendedResult = TrackPopupMenuEx_Hook(
+        menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, -1, -1, nullptr, &g_popupParams);
+    passed &= Check(extendedResult == 37 && g_popupCalls == 3 &&
+                        g_popupArgumentsValid && g_trackedMenu == nullptr,
+                    "direct extended popup API should preserve arguments and command");
+
+    TrackPopupMenu_Orig = savedPopup;
+    TrackPopupMenuEx_Orig = savedPopupEx;
+    DestroyMenu(menu);
     return passed;
 }
 
@@ -485,6 +540,9 @@ int main() {
     if (!TestInitializationLogIsVersionNeutral()) {
         return 1;
     }
+    if (!TestPopupMenuApiForwarding()) {
+        return 1;
+    }
     if (!TestCustomCommandReceivesSelectedFolder()) {
         return 1;
     }
@@ -555,6 +613,6 @@ int main() {
         return 1;
     }
 
-    std::cout << "PASS: 24 tests\n";
+    std::cout << "PASS: 25 tests\n";
     return 0;
 }
